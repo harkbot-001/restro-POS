@@ -1,51 +1,46 @@
 import type { User } from "@/generated/prisma/client";
-import { verifyFirebaseIdToken, findOrCreateUserByPhone } from "@/lib/firebase-auth";
-import { findUserByPhone } from "@/repositories/user.repository";
+import { FB_AUTH_ERROR, verifyFirebaseIdToken } from "@/lib/firebase-auth";
+import { findUserByPhone, resetPinCounters } from "@/repositories/user.repository";
 
 export const OTP_USER_NOT_FOUND = "OTP_USER_NOT_FOUND";
-export const FB_AUTH_ERROR = "FB_AUTH_ERROR";
+export { FB_AUTH_ERROR };
 
 /**
- * Resolve a user by phone for login routing.
- * Returns the user if found and active; returns null if the phone isn't
- * registered yet (Firebase will create the account on OTP verification).
- * Throws for suspended/deleted/inactive users.
+ * Only a registered, active (non-suspended, non-deleted) user may sign in.
+ * Managers are created by an admin when a restaurant is onboarded — a verified
+ * phone alone must never mint a new MANAGER account.
  */
-const findEligibleUser = async (phone: string): Promise<User | null> => {
+const findEligibleUser = async (phone: string): Promise<User> => {
   const user = await findUserByPhone(phone);
-  if (!user) {
-    return null;
-  }
-  if (user.deletedAt || user.suspendedAt || !user.isActive) {
+  if (!user || user.deletedAt || user.suspendedAt || !user.isActive) {
     throw new Error(OTP_USER_NOT_FOUND);
   }
   return user;
 };
 
 /**
- * Verify a Firebase ID token and return the user's id.
- * If the phone isn't registered yet, a new User is created.
+ * Verify a Firebase ID token (issued after the client confirmed the SMS code)
+ * and return the matching user's id. Unregistered phones are rejected.
+ * A successful OTP sign-in also clears any PIN lockout.
  */
 export const verifyFirebase = async (idToken: string): Promise<string> => {
-  try {
-    const { phone } = await verifyFirebaseIdToken(idToken);
-    return findOrCreateUserByPhone(phone);
-  } catch {
-    throw new Error(FB_AUTH_ERROR);
+  const { phone } = await verifyFirebaseIdToken(idToken);
+  const user = await findEligibleUser(phone);
+  if (user.pinFailedAttempts > 0 || user.pinLockedUntil) {
+    await resetPinCounters(user.id);
   }
+  return user.id;
 };
 
 /**
  * Decide the login method after the phone step.
- * - If the user exists with a usable PIN (set and not locked out) → "pin".
- * - Otherwise (new user or no PIN) → "otp" (Firebase handles SMS and account creation).
- * Throws if the phone belongs to a suspended/deleted/inactive user.
+ * - Registered user with a usable PIN (set and not locked out) → "pin".
+ * - Registered user without a PIN, or locked out → "otp" (client sends the SMS via Firebase).
+ * Throws OTP_USER_NOT_FOUND for unknown, suspended, deleted or inactive users,
+ * so no SMS is ever sent to an unregistered number.
  */
 export const startLogin = async (phone: string): Promise<"pin" | "otp"> => {
   const user = await findEligibleUser(phone);
-  if (!user) {
-    return "otp";
-  }
   const locked = user.pinLockedUntil
     ? user.pinLockedUntil.getTime() > Date.now()
     : false;
