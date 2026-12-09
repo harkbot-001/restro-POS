@@ -112,12 +112,20 @@ export const orderToBillLines = (o: OrderWithRelations): BillLineInput[] =>
 
 // ------------------------------------------------------------- snapshotting ---
 
+/**
+ * Only a signed-in manager may comp (zero-price) a line. Guests (SELF_ORDER)
+ * and waiters (no manager userId) can never comp, whatever the client sends.
+ */
+export const canCompLines = (ctx: OrderContext): boolean =>
+  (ctx.source ?? "STAFF") === "STAFF" && ctx.userId != null;
+
 const snapshotLines = (
   menu: MenuDTO,
   lines: CreateOrderInput["items"],
   startSort: number,
   state: LineState,
   source: "STAFF" | "SELF_ORDER" = "STAFF",
+  allowComp = false,
 ): OrderLineWriteData[] => {
   const itemsById = new Map(menu.items.map((i) => [i.id, i]));
   return lines.map((line, idx) => {
@@ -155,8 +163,8 @@ const snapshotLines = (
       taxRate: item.tax.rate,
       taxKind: item.tax.kind,
       taxInclusive: item.tax.inclusive,
-      isComp: line.isComp,
-      compReason: line.compReason ?? null,
+      isComp: allowComp && line.isComp,
+      compReason: allowComp && line.isComp ? (line.compReason ?? null) : null,
       state,
       source,
       sortOrder: startSort + idx,
@@ -192,7 +200,14 @@ export const createOrder = async (
     return mapOrder(existing);
   }
   const menu = await getMenu(ctx.restaurantId);
-  const items = snapshotLines(menu, input.items, 0, "FIRED", ctx.source ?? "STAFF");
+  const items = snapshotLines(
+    menu,
+    input.items,
+    0,
+    "FIRED",
+    ctx.source ?? "STAFF",
+    canCompLines(ctx),
+  );
   const orderNumber = (await maxOrderNumber(ctx.restaurantId)) + 1;
 
   let tableId: string | null = null;
@@ -241,6 +256,7 @@ export const addItems = async (
     order.items.length,
     "UNSENT",
     ctx.source ?? "STAFF",
+    canCompLines(ctx),
   );
   const updated = await addOrderItems(input.orderId, items);
   await depleteForLines(
