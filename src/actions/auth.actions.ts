@@ -4,20 +4,13 @@ import { redirect } from "next/navigation";
 
 import { withValidation } from "@/actions/helpers";
 import { createSession, destroySession } from "@/lib/session";
-import { requestOtpSchema, verifyOtpSchema } from "@/lib/validators/auth";
-import { requestOtp, verifyOtp } from "@/services/auth.service";
+import { verifyFirebaseSchema } from "@/lib/validators/auth";
+import { verifyFirebase } from "@/services/auth.service";
 
-export const requestOtpAction = withValidation(
-  requestOtpSchema,
+export const verifyFirebaseAction = withValidation(
+  verifyFirebaseSchema,
   async (data): Promise<void> => {
-    await requestOtp(data.phone);
-  },
-);
-
-export const verifyOtpAction = withValidation(
-  verifyOtpSchema,
-  async (data): Promise<void> => {
-    const userId = await verifyOtp(data.phone, data.code);
+    const userId = await verifyFirebase(data.idToken);
     await createSession(userId);
   },
 );

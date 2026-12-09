@@ -1,57 +1,25 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { OtpChallenge, User } from "@/generated/prisma/client";
+import type { User } from "@/generated/prisma/client";
 
-process.env.AUTH_SECRET = "test-secret-value";
-
-vi.mock("@/lib/twilio", () => ({ sendSms: vi.fn() }));
-vi.mock("@/repositories/otp.repository", () => ({
-  createOtpChallenge: vi.fn(),
-  findLatestActiveChallenge: vi.fn(),
-  incrementChallengeAttempts: vi.fn(),
-  consumeChallenge: vi.fn(),
-  countRecentChallenges: vi.fn(),
+vi.mock("@/lib/firebase-auth", () => ({
+  verifyFirebaseIdToken: vi.fn(),
+  findOrCreateUserByPhone: vi.fn(),
 }));
 vi.mock("@/repositories/user.repository", () => ({
   findUserByPhone: vi.fn(),
   resetPinCounters: vi.fn(),
 }));
 
-import { hashOtpCode } from "@/lib/otp";
-import { sendSms } from "@/lib/twilio";
-import {
-  consumeChallenge,
-  countRecentChallenges,
-  createOtpChallenge,
-  findLatestActiveChallenge,
-  incrementChallengeAttempts,
-} from "@/repositories/otp.repository";
 import { findUserByPhone } from "@/repositories/user.repository";
 import {
-  OTP_EXPIRED,
-  OTP_INVALID,
-  OTP_RATE_LIMITED,
-  OTP_TOO_MANY_ATTEMPTS,
+  FB_AUTH_ERROR,
   OTP_USER_NOT_FOUND,
-  requestOtp,
   startLogin,
-  verifyOtp,
+  verifyFirebase,
 } from "./auth.service";
 
 const PHONE = "+919876543210";
-
-const makeChallenge = (
-  overrides: Partial<OtpChallenge> = {},
-): OtpChallenge => ({
-  id: "otp_1",
-  phone: PHONE,
-  codeHash: hashOtpCode("123456"),
-  expiresAt: new Date(Date.now() + 60_000),
-  attempts: 0,
-  consumedAt: null,
-  createdAt: new Date(),
-  ...overrides,
-});
 
 const makeUser = (overrides: Partial<User> = {}): User => ({
   id: "usr_1",
@@ -73,136 +41,65 @@ const makeUser = (overrides: Partial<User> = {}): User => ({
   ...overrides,
 });
 
-describe("requestOtp", () => {
+const firebaseAuthModule = await import("@/lib/firebase-auth");
+
+describe("verifyFirebase", () => {
   beforeEach(() => {
     vi.clearAllMocks();
   });
 
-  it("stores a hashed challenge and texts the code", async () => {
-    vi.mocked(findUserByPhone).mockResolvedValue(makeUser());
-    vi.mocked(countRecentChallenges).mockResolvedValue(0);
-    vi.mocked(createOtpChallenge).mockResolvedValue(makeChallenge());
-
-    await requestOtp(PHONE);
-
-    expect(createOtpChallenge).toHaveBeenCalledWith(
-      expect.objectContaining({ phone: PHONE }),
-    );
-    expect(sendSms).toHaveBeenCalledWith(
-      PHONE,
-      expect.stringContaining("verification code"),
-    );
-  });
-
-  it("does not send an OTP to an unregistered phone", async () => {
-    vi.mocked(findUserByPhone).mockResolvedValue(null);
-
-    await expect(requestOtp(PHONE)).rejects.toThrow(OTP_USER_NOT_FOUND);
-    expect(createOtpChallenge).not.toHaveBeenCalled();
-    expect(sendSms).not.toHaveBeenCalled();
-  });
-
-  it("does not send an OTP to a suspended or deleted user", async () => {
-    vi.mocked(findUserByPhone).mockResolvedValue(
-      makeUser({ suspendedAt: new Date() }),
+  it("verifies the Firebase ID token and returns the user id", async () => {
+    vi.mocked(firebaseAuthModule.verifyFirebaseIdToken).mockResolvedValue({
+      phone: PHONE,
+    });
+    vi.mocked(firebaseAuthModule.findOrCreateUserByPhone).mockResolvedValue(
+      "usr_1",
     );
 
-    await expect(requestOtp(PHONE)).rejects.toThrow(OTP_USER_NOT_FOUND);
-    expect(sendSms).not.toHaveBeenCalled();
+    const userId = await verifyFirebase("fake-id-token");
+
+    expect(userId).toBe("usr_1");
   });
 
-  it("rate-limits rapid resends", async () => {
-    vi.mocked(findUserByPhone).mockResolvedValue(makeUser());
-    vi.mocked(countRecentChallenges).mockResolvedValue(1);
-
-    await expect(requestOtp(PHONE)).rejects.toThrow(OTP_RATE_LIMITED);
-    expect(createOtpChallenge).not.toHaveBeenCalled();
-    expect(sendSms).not.toHaveBeenCalled();
-  });
-});
-
-describe("verifyOtp", () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
-
-  it("returns the user id for a correct code from a registered user", async () => {
-    vi.mocked(findLatestActiveChallenge).mockResolvedValue(makeChallenge());
-    vi.mocked(findUserByPhone).mockResolvedValue(makeUser({ id: "usr_9" }));
-
-    const userId = await verifyOtp(PHONE, "123456");
-
-    expect(consumeChallenge).toHaveBeenCalledWith("otp_1");
-    expect(userId).toBe("usr_9");
-  });
-
-  it("rejects a correct code when the phone is not registered", async () => {
-    vi.mocked(findLatestActiveChallenge).mockResolvedValue(makeChallenge());
-    vi.mocked(findUserByPhone).mockResolvedValue(null);
-
-    await expect(verifyOtp(PHONE, "123456")).rejects.toThrow(
-      OTP_USER_NOT_FOUND,
-    );
-    expect(consumeChallenge).not.toHaveBeenCalled();
-  });
-
-  it("rejects a correct code from a suspended user", async () => {
-    vi.mocked(findLatestActiveChallenge).mockResolvedValue(makeChallenge());
-    vi.mocked(findUserByPhone).mockResolvedValue(
-      makeUser({ suspendedAt: new Date() }),
+  it("creates a new user when the phone is not yet registered", async () => {
+    vi.mocked(firebaseAuthModule.verifyFirebaseIdToken).mockResolvedValue({
+      phone: "+919999999999",
+    });
+    vi.mocked(firebaseAuthModule.findOrCreateUserByPhone).mockResolvedValue(
+      "usr_new",
     );
 
-    await expect(verifyOtp(PHONE, "123456")).rejects.toThrow(
-      OTP_USER_NOT_FOUND,
-    );
+    const userId = await verifyFirebase("fake-id-token");
+
+    expect(userId).toBe("usr_new");
   });
 
-  it("rejects a wrong code and records an attempt", async () => {
-    vi.mocked(findLatestActiveChallenge).mockResolvedValue(makeChallenge());
-
-    await expect(verifyOtp(PHONE, "000000")).rejects.toThrow(OTP_INVALID);
-    expect(incrementChallengeAttempts).toHaveBeenCalledWith("otp_1");
-    expect(consumeChallenge).not.toHaveBeenCalled();
-  });
-
-  it("rejects when no active challenge exists", async () => {
-    vi.mocked(findLatestActiveChallenge).mockResolvedValue(null);
-
-    await expect(verifyOtp(PHONE, "123456")).rejects.toThrow(OTP_EXPIRED);
-  });
-
-  it("rejects after too many attempts", async () => {
-    vi.mocked(findLatestActiveChallenge).mockResolvedValue(
-      makeChallenge({ attempts: 5 }),
+  it("surfaces Firebase auth errors", async () => {
+    vi.mocked(firebaseAuthModule.verifyFirebaseIdToken).mockRejectedValue(
+      new Error("Invalid ID token"),
     );
 
-    await expect(verifyOtp(PHONE, "123456")).rejects.toThrow(
-      OTP_TOO_MANY_ATTEMPTS,
-    );
+    await expect(verifyFirebase("bad-token")).rejects.toThrow(FB_AUTH_ERROR);
   });
 });
 
 describe("startLogin", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    vi.mocked(countRecentChallenges).mockResolvedValue(0);
-    vi.mocked(createOtpChallenge).mockResolvedValue(makeChallenge());
   });
 
-  it("routes to PIN when the phone has a usable pin (no OTP sent)", async () => {
+  it("routes to PIN when the phone has a usable pin (not locked)", async () => {
     vi.mocked(findUserByPhone).mockResolvedValue(
       makeUser({ pinHash: "scrypt$aa$bb" }),
     );
 
     expect(await startLogin(PHONE)).toBe("pin");
-    expect(sendSms).not.toHaveBeenCalled();
   });
 
-  it("routes to OTP and sends a code when no pin is set", async () => {
+  it("routes to OTP when no pin is set", async () => {
     vi.mocked(findUserByPhone).mockResolvedValue(makeUser());
 
     expect(await startLogin(PHONE)).toBe("otp");
-    expect(sendSms).toHaveBeenCalled();
   });
 
   it("routes to OTP when the pin is locked", async () => {
@@ -214,18 +111,26 @@ describe("startLogin", () => {
     );
 
     expect(await startLogin(PHONE)).toBe("otp");
-    expect(sendSms).toHaveBeenCalled();
   });
 
-  it("still routes to OTP when a recent code was rate-limited", async () => {
-    vi.mocked(findUserByPhone).mockResolvedValue(makeUser());
-    vi.mocked(countRecentChallenges).mockResolvedValue(1);
+  it("routes to OTP for an unregistered phone (account will be created)", async () => {
+    vi.mocked(findUserByPhone).mockResolvedValue(null);
 
     expect(await startLogin(PHONE)).toBe("otp");
   });
 
-  it("rejects an unregistered phone", async () => {
-    vi.mocked(findUserByPhone).mockResolvedValue(null);
+  it("rejects a suspended user", async () => {
+    vi.mocked(findUserByPhone).mockResolvedValue(
+      makeUser({ suspendedAt: new Date() }),
+    );
+
+    await expect(startLogin(PHONE)).rejects.toThrow(OTP_USER_NOT_FOUND);
+  });
+
+  it("rejects an inactive user", async () => {
+    vi.mocked(findUserByPhone).mockResolvedValue(
+      makeUser({ isActive: false }),
+    );
 
     await expect(startLogin(PHONE)).rejects.toThrow(OTP_USER_NOT_FOUND);
   });

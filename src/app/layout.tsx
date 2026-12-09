@@ -23,9 +23,9 @@ const fontMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "ElitaleRestro",
+  title: "Vashnavi Cafe",
   description:
-    "Run your restaurant's orders, inventory, and billing in one place.",
+    "Manage Vashnavi Cafe's orders, inventory, and billing in one place.",
 };
 
 export default function RootLayout({

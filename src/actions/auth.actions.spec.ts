@@ -10,8 +10,7 @@ vi.mock("@/lib/staff-auth", () => ({
   getStaffContextOrNull: vi.fn(),
 }));
 vi.mock("@/services/auth.service", () => ({
-  requestOtp: vi.fn(),
-  verifyOtp: vi.fn(),
+  verifyFirebase: vi.fn(),
 }));
 vi.mock("@/lib/session", () => ({
   createSession: vi.fn(),
@@ -25,67 +24,53 @@ vi.mock("next/navigation", () => ({
 }));
 
 import { createSession, destroySession } from "@/lib/session";
-import { requestOtp, verifyOtp } from "@/services/auth.service";
-import {
-  logoutAction,
-  requestOtpAction,
-  verifyOtpAction,
-} from "./auth.actions";
+import { verifyFirebase } from "@/services/auth.service";
+import { logoutAction, verifyFirebaseAction } from "./auth.actions";
 
-const PHONE = "+919876543210";
+const ID_TOKEN = "fake-firebase-id-token";
 
-describe("requestOtpAction", () => {
+describe("verifyFirebaseAction", () => {
   beforeEach(() => {
     vi.clearAllMocks();
   });
 
-  it("sends the code for a valid phone", async () => {
-    const result = await requestOtpAction({ phone: PHONE });
+  it("verifies the Firebase ID token and creates a session", async () => {
+    vi.mocked(verifyFirebase).mockResolvedValue("usr_1");
+
+    const result = await verifyFirebaseAction({ idToken: ID_TOKEN });
 
     expect(result.success).toBe(true);
-    expect(requestOtp).toHaveBeenCalledWith(PHONE);
-  });
-
-  it("rejects an invalid phone with field errors", async () => {
-    const result = await requestOtpAction({ phone: "nope" });
-
-    expect(result.success).toBe(false);
-    expect(result.fieldErrors?.phone).toBeDefined();
-    expect(requestOtp).not.toHaveBeenCalled();
-  });
-});
-
-describe("verifyOtpAction", () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
-
-  it("verifies and creates a session", async () => {
-    vi.mocked(verifyOtp).mockResolvedValue("usr_1");
-
-    const result = await verifyOtpAction({ phone: PHONE, code: "123456" });
-
-    expect(result.success).toBe(true);
-    expect(verifyOtp).toHaveBeenCalledWith(PHONE, "123456");
+    expect(verifyFirebase).toHaveBeenCalledWith(ID_TOKEN);
     expect(createSession).toHaveBeenCalledWith("usr_1");
   });
 
-  it("rejects a malformed code", async () => {
-    const result = await verifyOtpAction({ phone: PHONE, code: "12" });
+  it("rejects a missing id token with field errors", async () => {
+    const result = await verifyFirebaseAction({ idToken: "" });
 
     expect(result.success).toBe(false);
-    expect(result.fieldErrors?.code).toBeDefined();
-    expect(verifyOtp).not.toHaveBeenCalled();
+    expect(result.fieldErrors?.idToken).toBeDefined();
+    expect(verifyFirebase).not.toHaveBeenCalled();
   });
 
   it("surfaces a verify failure as an error", async () => {
-    vi.mocked(verifyOtp).mockRejectedValue(new Error("OTP_INVALID"));
+    vi.mocked(verifyFirebase).mockRejectedValue(new Error("FB_AUTH_ERROR"));
 
-    const result = await verifyOtpAction({ phone: PHONE, code: "123456" });
+    const result = await verifyFirebaseAction({ idToken: ID_TOKEN });
 
     expect(result.success).toBe(false);
-    expect(result.error).toBe("OTP_INVALID");
+    expect(result.error).toBe("FB_AUTH_ERROR");
     expect(createSession).not.toHaveBeenCalled();
+  });
+});
+
+describe("logoutAction", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("destroys the session and redirects", async () => {
+    await expect(logoutAction()).rejects.toThrow("NEXT_REDIRECT");
+    expect(destroySession).toHaveBeenCalled();
   });
 });
 

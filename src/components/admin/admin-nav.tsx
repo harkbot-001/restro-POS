@@ -3,10 +3,10 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
+  CoffeeIcon,
   LayoutDashboardIcon,
   StoreIcon,
   UsersIcon,
-  UtensilsCrossedIcon,
 } from "lucide-react";
 
 import { cn } from "@/lib/utils";
@@ -26,8 +26,8 @@ export function AdminNav() {
   return (
     <aside className="bg-sidebar text-sidebar-foreground flex w-60 shrink-0 flex-col border-r">
       <div className="flex h-14 items-center gap-2 border-b px-4">
-        <UtensilsCrossedIcon className="text-primary size-5" aria-hidden />
-        <span className="font-semibold">ElitaleRestro</span>
+        <CoffeeIcon className="text-primary size-5" aria-hidden />
+        <span className="font-semibold">Vashnavi Cafe</span>
         <span className="text-muted-foreground text-xs font-medium">Admin</span>
       </div>
       <nav className="flex flex-col gap-1 p-3">

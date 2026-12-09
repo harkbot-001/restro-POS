@@ -15,7 +15,7 @@ import {
   SidebarMenuItem,
 } from "@/components/ui/sidebar"
 import {
-  UtensilsCrossedIcon,
+  CoffeeIcon,
   LayoutDashboardIcon,
   ReceiptTextIcon,
   CalculatorIcon,
@@ -56,8 +56,8 @@ export function AppSidebar({
               className="data-[slot=sidebar-menu-button]:p-1.5!"
               render={<a href="/dashboard" />}
             >
-              <UtensilsCrossedIcon className="size-5!" />
-              <span className="text-base font-semibold">ElitaleRestro</span>
+              <CoffeeIcon className="size-5!" />
+              <span className="text-base font-semibold">Vashnavi Cafe</span>
             </SidebarMenuButton>
           </SidebarMenuItem>
         </SidebarMenu>

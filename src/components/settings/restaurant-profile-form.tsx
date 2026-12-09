@@ -151,7 +151,7 @@ export function RestaurantProfileForm({
                 id="p-name"
                 value={form.name}
                 onChange={(e) => set("name", e.target.value)}
-                placeholder="Spice Route"
+                placeholder="Vashnavi Cafe"
               />
             </Field>
             <Field>
@@ -160,7 +160,7 @@ export function RestaurantProfileForm({
                 id="p-legal"
                 value={form.legalName}
                 onChange={(e) => set("legalName", e.target.value)}
-                placeholder="Spice Route Foods Pvt Ltd"
+                placeholder="Vashnavi Cafe"
               />
             </Field>
           </div>
@@ -170,7 +170,7 @@ export function RestaurantProfileForm({
               id="p-tagline"
               value={form.tagline}
               onChange={(e) => set("tagline", e.target.value)}
-              placeholder="Authentic flavours, since 1998"
+              placeholder="Freshly brewed coffee & bites"
             />
           </Field>
           <Field>

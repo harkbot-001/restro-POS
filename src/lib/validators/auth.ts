@@ -5,14 +5,11 @@ import { phoneSchema } from "@/lib/validators/shared";
 export const requestOtpSchema = z.object({ phone: phoneSchema });
 export type RequestOtpInput = z.infer<typeof requestOtpSchema>;
 
-export const verifyOtpSchema = z.object({
-  phone: phoneSchema,
-  code: z
-    .string()
-    .trim()
-    .regex(/^\d{6}$/, "Enter the 6-digit code"),
+/** Firebase ID token returned after successful phone + OTP verification client-side. */
+export const verifyFirebaseSchema = z.object({
+  idToken: z.string().trim().min(1, "Firebase ID token is required"),
 });
-export type VerifyOtpInput = z.infer<typeof verifyOtpSchema>;
+export type VerifyFirebaseInput = z.infer<typeof verifyFirebaseSchema>;
 
 export const managerPinSchema = z
   .string()

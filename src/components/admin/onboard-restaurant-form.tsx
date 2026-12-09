@@ -42,7 +42,7 @@ export function OnboardRestaurantForm() {
           id="name"
           value={name}
           onChange={(event) => setName(event.target.value)}
-          placeholder="Spice Route"
+          placeholder="Vashnavi Cafe"
           required
         />
       </Field>

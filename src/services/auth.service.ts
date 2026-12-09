@@ -1,104 +1,56 @@
 import type { User } from "@/generated/prisma/client";
-import { generateOtpCode, hashOtpCode } from "@/lib/otp";
-import { sendSms } from "@/lib/twilio";
-import {
-  consumeChallenge,
-  countRecentChallenges,
-  createOtpChallenge,
-  findLatestActiveChallenge,
-  incrementChallengeAttempts,
-} from "@/repositories/otp.repository";
-import { findUserByPhone, resetPinCounters } from "@/repositories/user.repository";
+import { verifyFirebaseIdToken, findOrCreateUserByPhone } from "@/lib/firebase-auth";
+import { findUserByPhone } from "@/repositories/user.repository";
 
-export const OTP_RATE_LIMITED = "OTP_RATE_LIMITED";
-export const OTP_EXPIRED = "OTP_EXPIRED";
-export const OTP_INVALID = "OTP_INVALID";
-export const OTP_TOO_MANY_ATTEMPTS = "OTP_TOO_MANY_ATTEMPTS";
 export const OTP_USER_NOT_FOUND = "OTP_USER_NOT_FOUND";
+export const FB_AUTH_ERROR = "FB_AUTH_ERROR";
 
-const OTP_TTL_MS = 5 * 60 * 1000;
-const RESEND_WINDOW_MS = 30 * 1000;
-const MAX_ATTEMPTS = 5;
-
-/** Only a registered, active (non-suspended, non-deleted) user may sign in. */
-const findEligibleUser = async (phone: string): Promise<User> => {
+/**
+ * Resolve a user by phone for login routing.
+ * Returns the user if found and active; returns null if the phone isn't
+ * registered yet (Firebase will create the account on OTP verification).
+ * Throws for suspended/deleted/inactive users.
+ */
+const findEligibleUser = async (phone: string): Promise<User | null> => {
   const user = await findUserByPhone(phone);
-  if (!user || user.deletedAt || user.suspendedAt) {
+  if (!user) {
+    return null;
+  }
+  if (user.deletedAt || user.suspendedAt || !user.isActive) {
     throw new Error(OTP_USER_NOT_FOUND);
   }
   return user;
 };
 
-/** Generate + store a hashed OTP for a registered phone and text it via Twilio. */
-export const requestOtp = async (phone: string): Promise<void> => {
-  await findEligibleUser(phone);
-
-  const recent = await countRecentChallenges(
-    phone,
-    new Date(Date.now() - RESEND_WINDOW_MS),
-  );
-  if (recent > 0) {
-    throw new Error(OTP_RATE_LIMITED);
+/**
+ * Verify a Firebase ID token and return the user's id.
+ * If the phone isn't registered yet, a new User is created.
+ */
+export const verifyFirebase = async (idToken: string): Promise<string> => {
+  try {
+    const { phone } = await verifyFirebaseIdToken(idToken);
+    return findOrCreateUserByPhone(phone);
+  } catch {
+    throw new Error(FB_AUTH_ERROR);
   }
-
-  const code = generateOtpCode();
-  await createOtpChallenge({
-    phone,
-    codeHash: hashOtpCode(code),
-    expiresAt: new Date(Date.now() + OTP_TTL_MS),
-  });
-
-  await sendSms(
-    phone,
-    `Your ElitaleRestro verification code is ${code}. It expires in 5 minutes.`,
-  );
-};
-
-/** Verify an OTP for a registered user and return their id. */
-export const verifyOtp = async (
-  phone: string,
-  code: string,
-): Promise<string> => {
-  const challenge = await findLatestActiveChallenge(phone, new Date());
-  if (!challenge) {
-    throw new Error(OTP_EXPIRED);
-  }
-  if (challenge.attempts >= MAX_ATTEMPTS) {
-    throw new Error(OTP_TOO_MANY_ATTEMPTS);
-  }
-  if (hashOtpCode(code) !== challenge.codeHash) {
-    await incrementChallengeAttempts(challenge.id);
-    throw new Error(OTP_INVALID);
-  }
-
-  const user = await findEligibleUser(phone);
-  await consumeChallenge(challenge.id);
-  if (user.pinFailedAttempts > 0 || user.pinLockedUntil) {
-    await resetPinCounters(user.id);
-  }
-
-  return user.id;
 };
 
 /**
- * Decide the login method after the phone step. If the phone has a usable PIN
- * (set and not locked out) → "pin". Otherwise send an OTP → "otp".
+ * Decide the login method after the phone step.
+ * - If the user exists with a usable PIN (set and not locked out) → "pin".
+ * - Otherwise (new user or no PIN) → "otp" (Firebase handles SMS and account creation).
+ * Throws if the phone belongs to a suspended/deleted/inactive user.
  */
 export const startLogin = async (phone: string): Promise<"pin" | "otp"> => {
   const user = await findEligibleUser(phone);
+  if (!user) {
+    return "otp";
+  }
   const locked = user.pinLockedUntil
     ? user.pinLockedUntil.getTime() > Date.now()
     : false;
   if (user.pinHash && !locked) {
     return "pin";
-  }
-  try {
-    await requestOtp(phone);
-  } catch (error) {
-    // A code sent moments ago is still valid — don't block routing to OTP.
-    if (!(error instanceof Error) || error.message !== OTP_RATE_LIMITED) {
-      throw error;
-    }
   }
   return "otp";
 };

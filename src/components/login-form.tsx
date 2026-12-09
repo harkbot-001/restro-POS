@@ -1,11 +1,14 @@
 "use client"
 
-import { useState } from "react"
+import { useState, useRef, useEffect, useCallback } from "react"
 
-import { UtensilsCrossedIcon } from "lucide-react"
+import { CoffeeIcon } from "lucide-react"
 
-import { requestOtpAction, verifyOtpAction } from "@/actions/auth.actions"
-import { startLoginAction, verifyPinAction } from "@/actions/pin.actions"
+import {
+  startLoginAction,
+  verifyPinAction,
+} from "@/actions/pin.actions"
+import { verifyFirebaseAction } from "@/actions/auth.actions"
 import { PhoneInput } from "@/components/phone-input"
 import { Button } from "@/components/ui/button"
 import {
@@ -18,12 +21,20 @@ import { Input } from "@/components/ui/input"
 import { useServerAction } from "@/hooks/use-server-action"
 import { cn } from "@/lib/utils"
 import { phoneSchema } from "@/lib/validators/shared"
+import {
+  initFirebaseClient,
+  signInWithPhoneNumber,
+  RecaptchaVerifier,
+  getFirebaseAuth,
+} from "@/lib/firebase-client"
+import type { ConfirmationResult } from "firebase/auth"
 
 const AUTH_ERROR_MESSAGES: Record<string, string> = {
   OTP_USER_NOT_FOUND:
     "This phone number isn't registered. Ask your administrator to add you.",
   PIN_INVALID: "Incorrect PIN.",
   PIN_LOCKED: "Too many attempts. Use a one-time code to sign in.",
+  FB_AUTH_ERROR: "Failed to verify with Firebase. Please try again.",
 }
 
 const toAuthMessage = (raw: string) => AUTH_ERROR_MESSAGES[raw] ?? raw
@@ -39,6 +50,14 @@ export function LoginForm({
   const [pin, setPin] = useState("")
   const [code, setCode] = useState("")
   const [error, setError] = useState<string | null>(null)
+  const [firebaseReady, setFirebaseReady] = useState(false)
+  const [sendingSms, setSendingSms] = useState(false)
+
+  // Firebase confirmation result (returned by signInWithPhoneNumber)
+  const confirmationRef = useRef<ConfirmationResult | null>(null)
+  // Hidden container for the invisible reCAPTCHA verifier.
+  // Must stay in the DOM (not display:none) so MutationObserver can measure it.
+  const recaptchaContainerRef = useRef<HTMLDivElement>(null)
 
   const start = useServerAction(startLoginAction, {
     onSuccess: (data) => {
@@ -48,29 +67,35 @@ export function LoginForm({
     onError: (message) => setError(toAuthMessage(message)),
   })
 
-  const sendCode = useServerAction(requestOtpAction, {
-    onSuccess: () => {
-      setError(null)
-      setPin("")
-      setStep("code")
-    },
-    onError: (message) => setError(toAuthMessage(message)),
-  })
-
   const verifyPin = useServerAction(verifyPinAction, {
     redirectTo: "/dashboard",
     onError: (message) => {
       setError(toAuthMessage(message))
       if (message === "PIN_LOCKED") {
-        sendCode.execute({ phone })
+        // Steer to Firebase OTP flow
+        handleSendFirebaseOtp()
       }
     },
   })
 
-  const verify = useServerAction(verifyOtpAction, {
+  const verifyFirebase = useServerAction(verifyFirebaseAction, {
     redirectTo: "/dashboard",
     onError: (message) => setError(toAuthMessage(message)),
   })
+
+  // Initialize Firebase client on mount
+  useEffect(() => {
+    const init = async () => {
+      try {
+        initFirebaseClient()
+        setFirebaseReady(true)
+      } catch {
+        // Firebase not configured — OTP step will show an error
+        setFirebaseReady(false)
+      }
+    }
+    init()
+  }, [])
 
   const handlePhoneSubmit = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault()
@@ -93,14 +118,68 @@ export function LoginForm({
     verifyPin.execute({ phone, pin })
   }
 
-  const handleCodeSubmit = (event: React.FormEvent<HTMLFormElement>) => {
+  /** Trigger Firebase to send the SMS OTP to the entered phone number. */
+  const handleSendFirebaseOtp = useCallback(async () => {
+    if (!firebaseReady) {
+      setError("SMS login is not configured. Please contact your administrator.")
+      return
+    }
+    setSendingSms(true)
+    setError(null)
+    try {
+      const { auth } = initFirebaseClient()
+      if (!recaptchaContainerRef.current) {
+        throw new Error("reCAPTCHA container not mounted")
+      }
+      const appVerifier = new RecaptchaVerifier(
+        auth,
+        recaptchaContainerRef.current,
+        { size: "invisible" }
+      )
+      const confirmation = await signInWithPhoneNumber(auth, phone, appVerifier)
+      confirmationRef.current = confirmation
+      setPin("")
+      setCode("")
+      setStep("code")
+    } catch (error: unknown) {
+      const msg =
+        error instanceof Error ? error.message : "Failed to send verification code."
+      setError(msg)
+    } finally {
+      setSendingSms(false)
+    }
+  }, [phone, firebaseReady])
+
+  const handleCodeSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     if (!/^\d{6}$/.test(code)) {
       setError("Enter the 6-digit code")
       return
     }
     setError(null)
-    verify.execute({ phone, code })
+    try {
+      const confirmation = confirmationRef.current
+      if (!confirmation) {
+        setError("No verification session. Please request a new code.")
+        return
+      }
+      await confirmation.confirm(code)
+      const firebaseUser = getFirebaseAuth().currentUser
+      if (!firebaseUser) {
+        setError("No authenticated user. Please try again.")
+        return
+      }
+      const idToken = await firebaseUser.getIdToken()
+      verifyFirebase.execute({ idToken })
+    } catch (error: unknown) {
+      const msg =
+        error instanceof Error
+          ? error.message.includes("code") || error.message.includes("verification")
+            ? "Incorrect verification code."
+            : error.message
+          : "Verification failed."
+      setError(msg)
+    }
   }
 
   const changeNumber = () => {
@@ -112,13 +191,15 @@ export function LoginForm({
 
   return (
     <div className={cn("flex flex-col gap-6", className)} {...props}>
+      {/* Hidden container for Firebase reCAPTCHA verifier (invisible badge). */}
+      <div ref={recaptchaContainerRef} className="absolute -top-[9999px] -left-[9999px] w-[1px] h-[1px] overflow-hidden" />
       <div className="flex flex-col items-center gap-2 text-center">
         <span className="flex size-10 items-center justify-center rounded-md bg-primary/10 text-primary">
-          <UtensilsCrossedIcon className="size-6" />
+          <CoffeeIcon className="size-6" />
         </span>
-        <h1 className="text-xl font-bold">Sign in to ElitaleRestro</h1>
+        <h1 className="text-xl font-bold">Sign in to Vashnavi Cafe</h1>
         <FieldDescription>
-          Run your restaurant&apos;s orders, inventory, and billing in one place.
+          Manage Vashnavi Cafe&apos;s orders, inventory, and billing in one place.
         </FieldDescription>
       </div>
 
@@ -203,8 +284,8 @@ export function LoginForm({
                 <button
                   type="button"
                   className="underline"
-                  disabled={sendCode.isPending}
-                  onClick={() => sendCode.execute({ phone })}
+                  onClick={handleSendFirebaseOtp}
+                  disabled={sendingSms}
                 >
                   Sign in with a code instead
                 </button>
@@ -252,16 +333,16 @@ export function LoginForm({
               ) : null}
             </Field>
             <Field>
-              <Button type="submit" disabled={verify.isPending}>
-                {verify.isPending ? "Verifying…" : "Verify & continue"}
+              <Button type="submit" disabled={verifyFirebase.isPending || sendingSms}>
+                {verifyFirebase.isPending ? "Verifying…" : "Verify & continue"}
               </Button>
               <FieldDescription className="text-center">
                 Didn&apos;t get it?{" "}
                 <button
                   type="button"
                   className="underline"
-                  disabled={sendCode.isPending}
-                  onClick={() => sendCode.execute({ phone })}
+                  onClick={handleSendFirebaseOtp}
+                  disabled={sendingSms || verifyFirebase.isPending}
                 >
                   Resend code
                 </button>

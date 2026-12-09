@@ -4,7 +4,7 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import Image from "next/image";
 
-import { DeleteIcon, UtensilsCrossedIcon } from "lucide-react";
+import { CoffeeIcon, DeleteIcon } from "lucide-react";
 
 import { staffLoginAction } from "@/actions/staff-auth.actions";
 import { Button } from "@/components/ui/button";
@@ -125,7 +125,7 @@ export function StaffLoginForm({
                 className="size-full object-cover"
               />
             ) : (
-              <UtensilsCrossedIcon className="text-muted-foreground size-7" />
+              <CoffeeIcon className="text-muted-foreground size-7" />
             )}
           </span>
           <h1 className="text-xl font-bold">{restaurantName}</h1>
