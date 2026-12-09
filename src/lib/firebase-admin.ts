@@ -1,9 +1,15 @@
-import { initializeApp, getApps, cert } from "firebase-admin/app";
-import { getAuth } from "firebase-admin/auth";
+import { cert, getApps, initializeApp, type App } from "firebase-admin/app";
+import { getAuth, type Auth } from "firebase-admin/auth";
 
-const initFirebaseAdmin = () => {
-  if (getApps().length > 0) {
-    return getApps()[0];
+/**
+ * Lazily initialise the Firebase Admin SDK on first use. Initialising at import
+ * time made every module that (transitively) imports this file crash when the
+ * FIREBASE_* env vars were missing — including the PIN login path.
+ */
+const initFirebaseAdmin = (): App => {
+  const existing = getApps()[0];
+  if (existing) {
+    return existing;
   }
 
   const projectId = process.env.FIREBASE_PROJECT_ID;
@@ -20,10 +26,10 @@ const initFirebaseAdmin = () => {
     credential: cert({
       projectId,
       clientEmail,
-      privateKey: privateKey.replace(/\\n/g, "\n"),
+      // Accept both escaped (\n) and real newlines, with or without wrapping quotes.
+      privateKey: privateKey.replace(/^"|"$/g, "").replace(/\\n/g, "\n"),
     }),
   });
 };
 
-const app = initFirebaseAdmin();
-export const firebaseAuth = getAuth(app);
+export const getFirebaseAdminAuth = (): Auth => getAuth(initFirebaseAdmin());

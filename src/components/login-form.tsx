@@ -1,6 +1,6 @@
 "use client"
 
-import { useState, useRef, useEffect, useCallback } from "react"
+import { useState, useRef, useEffect } from "react"
 
 import { CoffeeIcon } from "lucide-react"
 
@@ -25,7 +25,6 @@ import {
   initFirebaseClient,
   signInWithPhoneNumber,
   RecaptchaVerifier,
-  getFirebaseAuth,
 } from "@/lib/firebase-client"
 import type { ConfirmationResult } from "firebase/auth"
 
@@ -38,6 +37,35 @@ const AUTH_ERROR_MESSAGES: Record<string, string> = {
 }
 
 const toAuthMessage = (raw: string) => AUTH_ERROR_MESSAGES[raw] ?? raw
+
+/** Human messages for the Firebase Auth error codes users actually hit. */
+const FIREBASE_ERROR_MESSAGES: Record<string, string> = {
+  "auth/invalid-phone-number": "That phone number isn't valid.",
+  "auth/missing-phone-number": "Enter your phone number.",
+  "auth/too-many-requests": "Too many attempts. Please wait a few minutes and try again.",
+  "auth/quota-exceeded": "SMS limit reached for today. Try again later or use your PIN.",
+  "auth/invalid-verification-code": "Incorrect verification code.",
+  "auth/code-expired": "This code has expired. Tap Resend code.",
+  "auth/captcha-check-failed": "Security check failed. Please refresh and try again.",
+  "auth/invalid-app-credential": "Security check failed. Please refresh and try again.",
+  "auth/operation-not-allowed": "Phone sign-in isn't enabled for this app (Firebase console → Authentication → Sign-in method → Phone).",
+  "auth/unauthorized-domain": "This domain isn't authorised in Firebase (Authentication → Settings → Authorized domains).",
+  "auth/billing-not-enabled": "SMS sign-in needs billing enabled on the Firebase project.",
+}
+
+const toFirebaseMessage = (error: unknown, fallback: string): string => {
+  const code =
+    typeof error === "object" && error !== null && "code" in error
+      ? String((error as { code: unknown }).code)
+      : ""
+  if (code && FIREBASE_ERROR_MESSAGES[code]) {
+    return FIREBASE_ERROR_MESSAGES[code]
+  }
+  if (code) {
+    console.error("[firebase]", code, error)
+  }
+  return error instanceof Error ? error.message : fallback
+}
 
 type Step = "phone" | "pin" | "code"
 
@@ -59,10 +87,72 @@ export function LoginForm({
   // Must stay in the DOM (not display:none) so MutationObserver can measure it.
   const recaptchaContainerRef = useRef<HTMLDivElement>(null)
 
+  const recaptchaRef = useRef<RecaptchaVerifier | null>(null)
+
+  const resetRecaptcha = () => {
+    recaptchaRef.current?.clear()
+    recaptchaRef.current = null
+  }
+
+  // Clear the invisible reCAPTCHA widget when the form unmounts.
+  useEffect(() => resetRecaptcha, [])
+
+  /**
+   * Ask Firebase to text the OTP. One RecaptchaVerifier is reused for every
+   * send; creating a new one on the same element throws "reCAPTCHA has
+   * already been rendered", which broke "Resend code".
+   */
+  const sendFirebaseOtp = async (targetPhone: string) => {
+    if (!firebaseReady) {
+      setError("SMS login is not configured. Please contact your administrator.")
+      return
+    }
+    setSendingSms(true)
+    setError(null)
+    try {
+      const { auth } = initFirebaseClient()
+      if (!recaptchaContainerRef.current) {
+        throw new Error("reCAPTCHA container not mounted")
+      }
+      if (!recaptchaRef.current) {
+        recaptchaRef.current = new RecaptchaVerifier(
+          auth,
+          recaptchaContainerRef.current,
+          { size: "invisible" }
+        )
+      }
+      const confirmation = await signInWithPhoneNumber(
+        auth,
+        targetPhone,
+        recaptchaRef.current
+      )
+      confirmationRef.current = confirmation
+      setPin("")
+      setCode("")
+      setStep("code")
+    } catch (error: unknown) {
+      // A failed attempt leaves the widget spent; start fresh next time.
+      resetRecaptcha()
+      setError(toFirebaseMessage(error, "Failed to send verification code."))
+    } finally {
+      setSendingSms(false)
+    }
+  }
+
+  const handleSendFirebaseOtp = () => {
+    void sendFirebaseOtp(phone)
+  }
+
   const start = useServerAction(startLoginAction, {
     onSuccess: (data) => {
       setError(null)
-      setStep(data?.method === "pin" ? "pin" : "code")
+      if (data?.method === "pin") {
+        setStep("pin")
+      } else {
+        // No PIN (or PIN locked): text the code now. Previously this only
+        // switched to the code step and never asked Firebase to send an SMS.
+        void sendFirebaseOtp(phone)
+      }
     },
     onError: (message) => setError(toAuthMessage(message)),
   })
@@ -118,38 +208,6 @@ export function LoginForm({
     verifyPin.execute({ phone, pin })
   }
 
-  /** Trigger Firebase to send the SMS OTP to the entered phone number. */
-  const handleSendFirebaseOtp = useCallback(async () => {
-    if (!firebaseReady) {
-      setError("SMS login is not configured. Please contact your administrator.")
-      return
-    }
-    setSendingSms(true)
-    setError(null)
-    try {
-      const { auth } = initFirebaseClient()
-      if (!recaptchaContainerRef.current) {
-        throw new Error("reCAPTCHA container not mounted")
-      }
-      const appVerifier = new RecaptchaVerifier(
-        auth,
-        recaptchaContainerRef.current,
-        { size: "invisible" }
-      )
-      const confirmation = await signInWithPhoneNumber(auth, phone, appVerifier)
-      confirmationRef.current = confirmation
-      setPin("")
-      setCode("")
-      setStep("code")
-    } catch (error: unknown) {
-      const msg =
-        error instanceof Error ? error.message : "Failed to send verification code."
-      setError(msg)
-    } finally {
-      setSendingSms(false)
-    }
-  }, [phone, firebaseReady])
-
   const handleCodeSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     if (!/^\d{6}$/.test(code)) {
@@ -163,22 +221,11 @@ export function LoginForm({
         setError("No verification session. Please request a new code.")
         return
       }
-      await confirmation.confirm(code)
-      const firebaseUser = getFirebaseAuth().currentUser
-      if (!firebaseUser) {
-        setError("No authenticated user. Please try again.")
-        return
-      }
-      const idToken = await firebaseUser.getIdToken()
+      const credential = await confirmation.confirm(code)
+      const idToken = await credential.user.getIdToken()
       verifyFirebase.execute({ idToken })
     } catch (error: unknown) {
-      const msg =
-        error instanceof Error
-          ? error.message.includes("code") || error.message.includes("verification")
-            ? "Incorrect verification code."
-            : error.message
-          : "Verification failed."
-      setError(msg)
+      setError(toFirebaseMessage(error, "Verification failed."))
     }
   }
 
