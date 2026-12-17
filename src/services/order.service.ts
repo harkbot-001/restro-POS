@@ -24,6 +24,7 @@ import { getMenu } from "@/services/menu-item.service";
 import {
   depleteForLines,
   restoreForLines,
+  runStockMovement,
 } from "@/services/stock-depletion.service";
 import { resolveTableForOrder } from "@/services/table.service";
 import type { MenuDTO } from "@/types/menu";
@@ -195,7 +196,10 @@ export const createOrder = async (
   ctx: OrderContext,
   input: CreateOrderInput,
 ): Promise<OrderDTO> => {
-  const existing = await findOrderByIdempotencyKey(input.idempotencyKey);
+  const existing = await findOrderByIdempotencyKey(
+    ctx.restaurantId,
+    input.idempotencyKey,
+  );
   if (existing) {
     return mapOrder(existing);
   }
@@ -233,11 +237,13 @@ export const createOrder = async (
     placedByStaffId: ctx.staffId ?? null,
     items,
   });
-  await depleteForLines(
-    ctx,
-    input.items.map((l) => ({ menuItemId: l.menuItemId, quantity: l.quantity })),
-    order.id,
-  ).catch(() => undefined);
+  await runStockMovement("deplete", order.id, () =>
+    depleteForLines(
+      ctx,
+      input.items.map((l) => ({ menuItemId: l.menuItemId, quantity: l.quantity })),
+      order.id,
+    ),
+  );
   return mapOrder(order);
 };
 
@@ -259,11 +265,13 @@ export const addItems = async (
     canCompLines(ctx),
   );
   const updated = await addOrderItems(input.orderId, items);
-  await depleteForLines(
-    ctx,
-    input.items.map((l) => ({ menuItemId: l.menuItemId, quantity: l.quantity })),
-    input.orderId,
-  ).catch(() => undefined);
+  await runStockMovement("deplete", input.orderId, () =>
+    depleteForLines(
+      ctx,
+      input.items.map((l) => ({ menuItemId: l.menuItemId, quantity: l.quantity })),
+      input.orderId,
+    ),
+  );
   return mapOrder(updated);
 };
 
@@ -298,17 +306,24 @@ export const voidLine = async (
   input: VoidLineInput,
 ): Promise<void> => {
   const order = await loadOwnedOrder(ctx.restaurantId, input.orderId);
+  // A settled (or voided) bill is final: voiding a line now would leave the
+  // invoice totals stale and put the stock back after it was sold.
+  if (order.status !== "OPEN") {
+    throw new Error(ORDER_NOT_OPEN);
+  }
   const line = order.items.find((i) => i.id === input.itemId);
   if (!line) {
     throw new Error(ORDER_ITEM_NOT_FOUND);
   }
   await setLineState(input.itemId, "VOID", input.reason);
   if (line.state !== "VOID") {
-    await restoreForLines(
-      ctx,
-      [{ menuItemId: line.menuItemId, quantity: line.quantity }],
-      order.id,
-    ).catch(() => undefined);
+    await runStockMovement("restore", order.id, () =>
+      restoreForLines(
+        ctx,
+        [{ menuItemId: line.menuItemId, quantity: line.quantity }],
+        order.id,
+      ),
+    );
   }
 };
 
@@ -321,13 +336,15 @@ export const voidWholeOrder = async (
     throw new Error(ORDER_NOT_OPEN);
   }
   await voidOrderRepo(input.orderId, ctx.userId, input.reason);
-  await restoreForLines(
-    ctx,
-    order.items
+  await runStockMovement("restore", input.orderId, () =>
+    restoreForLines(
+      ctx,
+      order.items
       .filter((i) => i.state !== "VOID")
       .map((i) => ({ menuItemId: i.menuItemId, quantity: i.quantity })),
-    input.orderId,
-  ).catch(() => undefined);
+      input.orderId,
+    ),
+  );
 };
 
 export const listOrders = async (
