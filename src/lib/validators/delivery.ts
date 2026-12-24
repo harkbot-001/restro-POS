@@ -1,5 +1,10 @@
 import { z } from "zod";
 
+export const riderVerifyOtpSchema = z.object({
+  idToken: z.string().trim().min(10, "Missing Firebase ID token"),
+});
+export type RiderVerifyOtpInput = z.infer<typeof riderVerifyOtpSchema>;
+
 export const riderAvailabilitySchema = z.object({
   status: z.enum(["AVAILABLE", "OFFLINE"]),
 });

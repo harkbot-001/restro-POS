@@ -2,6 +2,11 @@ import { z } from "zod";
 
 import { emailSchema, nameSchema, phoneSchema } from "@/lib/validators/shared";
 
+export const customerVerifyOtpSchema = z.object({
+  idToken: z.string().trim().min(10, "Missing Firebase ID token"),
+});
+export type CustomerVerifyOtpInput = z.infer<typeof customerVerifyOtpSchema>;
+
 export const customerProfileUpdateSchema = z.object({
   name: nameSchema.optional(),
   email: emailSchema.nullable().optional(),
