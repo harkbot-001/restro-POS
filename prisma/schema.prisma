@@ -81,6 +81,41 @@ enum DiscountType {
 enum OrderSource {
   STAFF
   SELF_ORDER
+  CUSTOMER_APP
+}
+
+enum DeliveryStatus {
+  UNASSIGNED
+  ASSIGNED
+  ACCEPTED
+  PICKED_UP
+  OUT_FOR_DELIVERY
+  DELIVERED
+  FAILED
+  CANCELLED
+}
+
+enum DeliveryPartnerStatus {
+  AVAILABLE
+  BUSY
+  OFFLINE
+  SUSPENDED
+}
+
+enum PaymentProvider {
+  MANUAL
+  RAZORPAY
+  PAYTM
+  PHONEPE
+  STRIPE
+}
+
+enum PaymentStatus {
+  PENDING
+  AUTHORIZED
+  CAPTURED
+  FAILED
+  REFUNDED
 }
 
 /// Restaurant manager / operator account.
@@ -178,6 +213,11 @@ model Restaurant {
   // Public guest self-ordering (`/order/[username]`); off until the owner opts in.
   selfOrderEnabled Boolean            @default(false)
 
+  // Delivery configuration (optional; used by customer ordering app).
+  deliveryFeeFlat  Decimal?           @db.Decimal(10, 2)
+  minDeliveryOrder Decimal?           @db.Decimal(10, 2)
+  deliveryRadiusKm Decimal?           @db.Decimal(5, 2)
+
   // Custom note printed at the foot of the invoice/bill (owner-editable).
   invoiceFooterNote String?
 
@@ -197,8 +237,9 @@ model Restaurant {
   tables         DiningTable[]
   images         RestaurantImage[]
   videos         RestaurantVideo[]
-  stockItems     StockItem[]
-  staff          Staff[]
+  stockItems       StockItem[]
+  staff            Staff[]
+  deliveryPartners DeliveryPartner[]
 
   @@index([ownerId])
   @@index([isActive])
@@ -436,9 +477,13 @@ model Order {
   status          OrderStatus  @default(OPEN)
   tableLabel      String?
   tableId         String?
-  customerName    String?
-  customerPhone   String?
-  customerAddress String?
+  customerId        String?
+  customerAddressId String?
+  customerName      String?
+  customerPhone     String?
+  customerAddress   String?
+  deliveryFee       Decimal      @default(0) @db.Decimal(10, 2)
+  deliverySnapshot  Json?
   note            String?
 
   subtotal       Decimal      @default(0) @db.Decimal(10, 2)
@@ -461,13 +506,16 @@ model Order {
   deletedAt  DateTime?
 
   restaurant Restaurant  @relation(fields: [restaurantId], references: [id])
-  table      DiningTable? @relation(fields: [tableId], references: [id])
+  table      DiningTable?   @relation(fields: [tableId], references: [id])
+  customer   Customer?      @relation(fields: [customerId], references: [id])
+  delivery   OrderDelivery?
   items      OrderItem[]
   payments   Payment[]
 
   @@unique([restaurantId, orderNumber])
   @@index([restaurantId, status])
   @@index([tableId])
+  @@index([customerId])
   @@unique([restaurantId, idempotencyKey])
 }
 
@@ -520,9 +568,16 @@ model Payment {
   mode         PaymentMode
   amount       Decimal     @db.Decimal(10, 2)
   tendered     Decimal?    @db.Decimal(10, 2)
-  reference    String?
-  receivedById String?
-  createdAt    DateTime    @default(now())
+  reference         String?
+  receivedById      String?
+  provider          PaymentProvider @default(MANUAL)
+  status            PaymentStatus   @default(CAPTURED)
+  providerOrderId   String?
+  providerPaymentId String?         @unique
+  providerSignature String?
+  webhookEventId    String?         @unique
+  paidAt            DateTime?
+  createdAt         DateTime        @default(now())
 
   order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
 
@@ -693,4 +748,114 @@ model PushToken {
   @@unique([subjectKind, subjectId, deviceId])
   @@index([subjectKind, subjectId])
   @@index([restaurantId])
+}
+
+/// Global customer account across the platform (phone OTP via Firebase).
+model Customer {
+  id              String    @id @default(cuid())
+  phone           String    @unique
+  phoneVerifiedAt DateTime?
+  name            String?
+  email           String?
+  isActive        Boolean   @default(true)
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+  deletedAt       DateTime?
+
+  addresses CustomerAddress[]
+  orders    Order[]
+}
+
+model CustomerAddress {
+  id             String    @id @default(cuid())
+  customerId     String
+  label          String
+  recipientName  String?
+  recipientPhone String?
+  addressLine1   String
+  addressLine2   String?
+  landmark       String?
+  city           String
+  state          String?
+  postalCode     String?
+  latitude       Float?
+  longitude      Float?
+  isDefault      Boolean   @default(false)
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+  deletedAt      DateTime?
+
+  customer Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+
+  @@index([customerId])
+}
+
+/// Delivery rider account. `restaurantId` is nullable so a rider can be
+/// dedicated to one restaurant OR operate across multiple outlets.
+model DeliveryPartner {
+  id             String                @id @default(cuid())
+  restaurantId   String?
+  phone          String                @unique
+  name           String
+  photoUrl       String?
+  vehicleType    String?
+  vehicleNumber  String?
+  status         DeliveryPartnerStatus @default(OFFLINE)
+  isVerified     Boolean               @default(false)
+  isActive       Boolean               @default(true)
+  lastLatitude   Float?
+  lastLongitude  Float?
+  lastLocationAt DateTime?
+  createdAt      DateTime              @default(now())
+  updatedAt      DateTime              @updatedAt
+  deletedAt      DateTime?
+
+  restaurant Restaurant?     @relation(fields: [restaurantId], references: [id])
+  deliveries OrderDelivery[]
+
+  @@index([restaurantId, status])
+}
+
+/// 1:1 delivery lifecycle record for a DELIVERY Order.
+model OrderDelivery {
+  id                String         @id @default(cuid())
+  orderId           String         @unique
+  restaurantId      String
+  deliveryPartnerId String?
+  status            DeliveryStatus @default(UNASSIGNED)
+  deliveryOtpHash   String?
+  deliveryOtpSentAt DateTime?
+  estimatedMinutes  Int?
+  distanceKm        Decimal?       @db.Decimal(6, 2)
+  assignedAt        DateTime?
+  acceptedAt        DateTime?
+  pickedUpAt        DateTime?
+  outForDeliveryAt  DateTime?
+  deliveredAt       DateTime?
+  failedAt          DateTime?
+  failureReason     String?
+  proofPhotoUrl     String?
+  createdAt         DateTime       @default(now())
+  updatedAt         DateTime       @updatedAt
+
+  order           Order            @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  deliveryPartner DeliveryPartner? @relation(fields: [deliveryPartnerId], references: [id])
+
+  @@index([restaurantId, status])
+  @@index([deliveryPartnerId, status])
+}
+
+/// Append-only audit log for delivery transitions & periodic GPS checkpoints.
+model DeliveryEvent {
+  id              String          @id @default(cuid())
+  orderDeliveryId String
+  status          DeliveryStatus?
+  actorKind       String
+  actorId         String?
+  latitude        Float?
+  longitude       Float?
+  note            String?
+  createdAt       DateTime        @default(now())
+
+  @@index([orderDeliveryId, createdAt])
 }
