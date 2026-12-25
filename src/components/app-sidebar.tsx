@@ -23,6 +23,7 @@ import {
   ArmchairIcon,
   BoxesIcon,
   UsersIcon,
+  BikeIcon,
   Settings2Icon,
   CircleHelpIcon,
 } from "lucide-react"
@@ -35,6 +36,7 @@ const navMain = [
   { title: "Tables", url: "/dashboard/tables", icon: <ArmchairIcon /> },
   { title: "Inventory", url: "/dashboard/inventory", icon: <BoxesIcon /> },
   { title: "Staff", url: "/dashboard/staff", icon: <UsersIcon /> },
+  { title: "Delivery", url: "/dashboard/delivery-partners", icon: <BikeIcon /> },
 ]
 
 const navSecondary = [
