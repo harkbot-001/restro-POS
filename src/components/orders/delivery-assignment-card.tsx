@@ -42,7 +42,7 @@ export function DeliveryAssignmentCard({
     refresh: true,
     onSuccess: (res) => {
       toast.success("Delivery partner assigned");
-      if (res.plainOtp) {
+      if (res?.plainOtp) {
         setLatestOtp(res.plainOtp);
       }
     },
